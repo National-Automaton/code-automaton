@@ -1556,12 +1556,25 @@ export class Agent {
           toolCalls.push(...goodCalls);
         }
 
+        // An assistant turn with no text and no tool calls carries nothing. It
+        // is what is left after the output-token cap cuts a reply off before
+        // any text arrived: `content` is empty and the only tool call was
+        // dropped above as truncated. Committing it makes every later request
+        // fail with "400 Invalid assistant message: content, tool_calls or
+        // reasoning_content must be set", which strands the session
+        // permanently -- the fault is in the history and is re-sent every time.
+        //
+        // So do not commit it. Nothing else can be produced by an empty reply,
+        // so the turn ends here; the caller sees the `done` event rather than
+        // an error, and the history holds no message the provider will reject.
         const assistantMsg: ChatCompletionMessageParam = {
           role: "assistant",
           content: content || null,
           ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
         };
-        this.messages.push(assistantMsg);
+        const hasContent =
+          typeof content === "string" && content.trim() !== "";
+        if (toolCalls.length || hasContent) this.messages.push(assistantMsg);
 
         // Report this response's cost before the turn ends. A provider that
         // sent no usage is recorded as `unknown` rather than omitted, so a
