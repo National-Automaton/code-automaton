@@ -142,7 +142,42 @@ export function newId(): string {
 export function repairMalformedToolCalls(
   messages: ChatCompletionMessageParam[]
 ): ChatCompletionMessageParam[] {
-  return answerOrphanedToolCalls(repairTruncatedToolCalls(messages));
+  return dropEmptyAssistantTurns(
+    answerOrphanedToolCalls(repairTruncatedToolCalls(messages))
+  );
+}
+
+/**
+ * Remove assistant turns that carry nothing at all.
+ *
+ * `content: null` with no `tool_calls` and no `reasoning_content` is a shape
+ * providers reject outright -- "400 Invalid assistant message: content,
+ * tool_calls or reasoning_content must be set" -- and because it is in the
+ * history it is re-sent on every request, so the session can never be used
+ * again. coda no longer commits one (see `Agent.send`), but sessions written
+ * before that fix still have one on disk, and a crash between the push and the
+ * save could leave one anyway.
+ *
+ * Only a truly empty turn goes: an assistant message with text, with tool
+ * calls (answered or stubbed by the passes above), or with reasoning content is
+ * a real turn and stays. The check mirrors the provider's own, so what is kept
+ * is what it will accept.
+ *
+ * Returns the same array when there is nothing to drop, so a healthy history
+ * is not copied on every load.
+ */
+function dropEmptyAssistantTurns(
+  messages: ChatCompletionMessageParam[]
+): ChatCompletionMessageParam[] {
+  const isEmpty = (m: any) =>
+    m?.role === "assistant" &&
+    !(typeof m.content === "string" && m.content.trim() !== "") &&
+    !(Array.isArray(m.content) && m.content.length > 0) &&
+    !(Array.isArray(m.tool_calls) && m.tool_calls.length > 0) &&
+    !(typeof m.reasoning_content === "string" && m.reasoning_content.trim() !== "");
+
+  if (!messages.some(isEmpty)) return messages;
+  return messages.filter((m) => !isEmpty(m));
 }
 
 /** Content of the synthetic reply given to a call whose result never arrived. */

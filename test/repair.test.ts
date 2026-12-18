@@ -206,3 +206,76 @@ const user = { role: "user", content: "write the plan" };
 }
 
 console.log("repair: truncated and unanswered tool calls cannot strand a session");
+
+// --- empty assistant turns -------------------------------------------------
+
+/**
+ * A session must not be stranded by an assistant turn that carries nothing:
+ * `content: null` with no tool calls and no reasoning content. DeepSeek rejects
+ * it outright -- "400 Invalid assistant message: content, tool_calls or
+ * reasoning_content must be set" -- and because the fault is in the history it
+ * is re-sent on every request, so every later send in the session fails.
+ *
+ * The shape is what is left when the output-token cap cuts a reply off before
+ * any text arrived and the only tool call is dropped as truncated. It must be
+ * dropped on load, and `Agent.send` must not commit one in the first place.
+ */
+{
+  const empty = { role: "assistant", content: null };
+  const out = repairMalformedToolCalls([system, user, empty] as any) as any[];
+  assert.deepEqual(
+    out.map((m) => m.role),
+    ["system", "user"],
+    "an assistant turn with no content and no tool calls is dropped"
+  );
+}
+
+// An assistant turn with text is kept -- it is a real answer.
+{
+  const out = repairMalformedToolCalls([
+    system,
+    user,
+    { role: "assistant", content: "answer" },
+  ] as any) as any[];
+  assert.deepEqual(out.map((m) => m.role), ["system", "user", "assistant"]);
+}
+
+// An assistant turn with only reasoning content is kept: DeepSeek accepts it.
+{
+  const out = repairMalformedToolCalls([
+    system,
+    user,
+    { role: "assistant", content: null, reasoning_content: "thinking" },
+  ] as any) as any[];
+  assert.deepEqual(out.map((m) => m.role), ["system", "user", "assistant"]);
+}
+
+// Whitespace-only text is no text at all: the provider rejects it too.
+{
+  const out = repairMalformedToolCalls([
+    system,
+    user,
+    { role: "assistant", content: "   \n " },
+  ] as any) as any[];
+  assert.deepEqual(out.map((m) => m.role), ["system", "user"]);
+}
+
+// The exact shape the dementia-report session was left in: a truncated call
+// dropped at the cap, leaving an empty assistant turn, followed by the 400.
+{
+  const cut = {
+    role: "assistant",
+    content: null,
+    tool_calls: [
+      { id: "call_cut", type: "function", function: { name: "write_file", arguments: '{"path":"/p"' } },
+    ],
+  };
+  const out = repairMalformedToolCalls([system, user, cut] as any) as any[];
+  assert.deepEqual(
+    out.map((m) => m.role),
+    ["system", "user"],
+    "a turn that lost its only call at the cap leaves nothing, not an empty turn"
+  );
+}
+
+console.log("repair: empty assistant turns cannot strand a session");

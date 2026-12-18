@@ -189,6 +189,54 @@ async function main() {
       assert.equal(sent, 2, "the dropped turn is resumed rather than discarded");
     }
 
+    // --- an empty reply is not committed -----------------------------------
+    //
+    // The output-token cap can cut a reply off before any text arrives, leaving
+    // only a tool call whose arguments are half-written. That call is dropped as
+    // truncated, and what is left is an assistant turn with no content and no
+    // tool calls -- the shape DeepSeek rejects with "400 Invalid assistant
+    // message: content, tool_calls or reasoning_content must be set". It must
+    // never reach the history: re-sent on every later request, it strands the
+    // session for good (this is what killed the weekly-dementia-report job).
+    {
+      // A tool call cut off mid-arguments: invalid JSON, so it is dropped.
+      const cutFrame =
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: "call_cut", function: { name: "write_file", arguments: '{"path":"/p' } },
+                ],
+              },
+            },
+          ],
+        })}\n\n`;
+      stubFetch([() => okResponse([cutFrame, doneFrame])]);
+
+      const agent = new Agent(cfg);
+      const before = agent.messages.length;
+      await agent.send("write the report", () => {});
+
+      const added = agent.messages.slice(before);
+      const empty = added.find(
+        (m: any) =>
+          m.role === "assistant" &&
+          !(typeof m.content === "string" && m.content.trim() !== "") &&
+          !(Array.isArray(m.tool_calls) && m.tool_calls.length)
+      );
+      assert.equal(
+        empty,
+        undefined,
+        "an assistant turn with no content and no tool calls is never committed"
+      );
+      assert.equal(
+        added.filter((m: any) => m.role === "assistant").length,
+        0,
+        "the truncated turn leaves no assistant message at all"
+      );
+    }
+
     // --- statuses the retry helper owns are not treated as rejections -----
     //
     // 429/500/503 are upstream failures: the turn is in doubt rather than
